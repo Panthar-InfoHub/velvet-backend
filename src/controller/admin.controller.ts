@@ -207,6 +207,64 @@ class AdminControllerClass {
             return;
         }
     }
+
+    /**
+     * Bulk-imports SIF historical NAV points from extras/sif_nav_history.json into MfNavHistory
+     * for any ISIN that exists in MfProduct. Safe to re-run (skipDuplicates: true).
+     */
+    import_mf_nav_history = async (req: Request, res: Response, next: NextFunction) => {
+        try {
+            const filePath = path.join(process.cwd(), "extras/sif_nav_history.json");
+            logger.debug(`Starting SIF NAV history import from file: ${filePath}`);
+
+            const rows: Array<{ isin: string; nav: number; nav_date: string }> = JSON.parse(
+                fs.readFileSync(filePath, "utf-8")
+            );
+
+            const products = await db.mfProduct.findMany({
+                select: { id: true, isin: true },
+            });
+            const productByIsin = new Map(products.map((p) => [p.isin.trim().toUpperCase(), p.id]));
+
+            const toInsert: Array<{ mf_product_id: string; nav: number; nav_date: Date }> = [];
+            for (const row of rows) {
+                const productId = productByIsin.get(String(row.isin || "").trim().toUpperCase());
+                if (!productId) continue;
+
+                const navDate = new Date(`${row.nav_date}T00:00:00.000Z`);
+                if (isNaN(navDate.getTime()) || typeof row.nav !== "number" || row.nav <= 0) continue;
+
+                toInsert.push({ mf_product_id: productId, nav: row.nav, nav_date: navDate });
+            }
+
+            const CHUNK = 1000;
+            let inserted = 0;
+            for (let i = 0; i < toInsert.length; i += CHUNK) {
+                const chunk = await db.mfNavHistory.createMany({
+                    data: toInsert.slice(i, i + CHUNK),
+                    skipDuplicates: true,
+                });
+                inserted += chunk.count;
+            }
+
+            logger.info(`SIF NAV history import completed: matched=${toInsert.length}, inserted=${inserted}`);
+
+            res.status(200).json({
+                success: true,
+                message: "SIF NAV history imported",
+                data: {
+                    total_rows: rows.length,
+                    matched_rows: toInsert.length,
+                    inserted,
+                },
+            });
+            return;
+        } catch (error) {
+            logger.error("Error in import_mf_nav_history:", error);
+            next(error);
+            return;
+        }
+    }
 }
 
 export const admin_controller = new AdminControllerClass();

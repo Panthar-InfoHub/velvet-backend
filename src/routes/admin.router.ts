@@ -13,3 +13,4 @@ admin_router.post("/login", admin_controller.admin_login);
 admin_router.post("/mf-product-import", admin_controller.import_mf_products);
 
 admin_router.post("/mf-sub-category-import", admin_controller.import_mf_sub_category);
+admin_router.post("/mf-nav-history-import", admin_controller.import_mf_nav_history);

@@ -234,6 +234,7 @@ class MfPurchasePlanControllerClass {
                 payment = await fintech_primitive_payment_service.create_payment({
                     amc_order_ids: [saved_order.fp_old_id],
                     bank_account_id: primary_bank.fp_bank_account_old_id,
+                    amount: saved_order.amount ? Number(saved_order.amount) : undefined,
                     payment_postback_url,
                 });
 

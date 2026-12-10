@@ -133,12 +133,23 @@ class UserOnboardingServiceClass {
             update_data.current_stage = "COMPLETED";
         }
 
-        // If corrupted: current_stage is COMPLETED but is_fire_done is false, repair current_stage
-        if (!is_fire_done && onboarding.current_stage === "COMPLETED" && !update_data.current_stage) {
+        // If corrupted: current_stage is COMPLETED but is_fire_done is false, OR current_stage
+        // is stuck at EMAIL_VERIFICATION even though email_status is already VERIFIED, repair it.
+        if (
+            !update_data.current_stage &&
+            ((!is_fire_done && onboarding.current_stage === "COMPLETED") ||
+                (onboarding.current_stage === "EMAIL_VERIFICATION" && onboarding.email_status === "VERIFIED"))
+        ) {
             const actual_stage = this.determine_pending_stage(onboarding);
-            logger.warn("Correcting premature COMPLETED stage in onboarding", { user_id, actual_stage });
+            logger.warn("Correcting stale current_stage in onboarding", {
+                user_id,
+                from: onboarding.current_stage,
+                to: actual_stage,
+            });
             update_data.current_stage = actual_stage;
-            update_data.is_fire_completed = false;
+            if (!is_fire_done && onboarding.current_stage === "COMPLETED") {
+                update_data.is_fire_completed = false;
+            }
         }
 
         if (Object.keys(update_data).length > 0) {
@@ -155,12 +166,18 @@ class UserOnboardingServiceClass {
      * Centralized computation of user navigation and KYC progress flags.
      * Prevents desynchronization across auth.controller, user.controller, and status summary.
      */
-    compute_navigation_flags = (onboarding?: {
-        is_completed?: boolean | null;
-        has_navigated_home?: boolean | null;
-        kyc_status?: string | null;
-        profile_status?: string | null;
-    } | null) => {
+    compute_navigation_flags = (
+        onboarding?: {
+            is_completed?: boolean | null;
+            has_navigated_home?: boolean | null;
+            kyc_status?: string | null;
+            profile_status?: string | null;
+        } | null,
+        kyc_profile?: {
+            kyc_poll_status?: string | null;
+            kyc_poll_pre_verification_id?: string | null;
+        } | null
+    ) => {
         if (!onboarding) {
             return {
                 is_kyc_completed: false,
@@ -170,12 +187,20 @@ class UserOnboardingServiceClass {
             };
         }
 
-        const is_kyc_completed =
-            onboarding.kyc_status === "VERIFIED" ||
-            (onboarding.kyc_status === "IN_PROGRESS" && onboarding.profile_status === "IN_PROGRESS");
+        // KYC is only genuinely under review once the form has been eSigned/submitted
+        // (kyc_poll_status / kyc_poll_pre_verification_id set), not merely while in "created" state.
+        const is_kyc_submitted =
+            Boolean(kyc_profile?.kyc_poll_status && kyc_profile.kyc_poll_status !== "FAILED") ||
+            Boolean(kyc_profile?.kyc_poll_pre_verification_id);
 
         const kyc_under_review =
-            onboarding.kyc_status === "IN_PROGRESS" && onboarding.profile_status === "IN_PROGRESS";
+            onboarding.kyc_status === "IN_PROGRESS" &&
+            onboarding.profile_status === "IN_PROGRESS" &&
+            is_kyc_submitted;
+
+        const is_kyc_completed =
+            onboarding.kyc_status === "VERIFIED" ||
+            kyc_under_review;
 
         const can_navigate_home =
             Boolean(onboarding.is_completed) ||
@@ -198,9 +223,15 @@ class UserOnboardingServiceClass {
      */
     get_status_summary = async (user_id: string) => {
         // Run recompute to self-heal any corrupted stage cursor (e.g. current_stage is COMPLETED while is_completed is false)
-        const onboarding = await this.recompute_completion(user_id);
+        const [onboarding, kyc_profile] = await Promise.all([
+            this.recompute_completion(user_id),
+            db.kycProfile.findUnique({
+                where: { user_id },
+                select: { kyc_poll_status: true, kyc_poll_pre_verification_id: true },
+            }),
+        ]);
 
-        const flags = this.compute_navigation_flags(onboarding);
+        const flags = this.compute_navigation_flags(onboarding, kyc_profile);
 
         return {
             current_stage: onboarding.current_stage,
