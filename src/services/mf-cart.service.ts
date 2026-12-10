@@ -1110,6 +1110,7 @@ class MfCartServiceClass {
                         payment = await fintech_primitive_payment_service.create_payment({
                             amc_order_ids: valid_orders.map((o) => o.fp_old_id!),
                             bank_account_id: primary_bank.fp_bank_account_old_id,
+                            amount: valid_orders.reduce((sum, o) => sum + (o.amount ? Number(o.amount) : 0), 0),
                             payment_postback_url,
                         });
 
@@ -1347,6 +1348,10 @@ class MfCartServiceClass {
                 ),
                 bank_account_id:
                     primary_bank.fp_bank_account_old_id,
+                amount: orders.reduce(
+                    (sum, order) => sum + (order.amount ? Number(order.amount) : 0),
+                    0,
+                ),
                 payment_postback_url,
             });
 
