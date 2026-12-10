@@ -4,9 +4,9 @@ import logger from "../../middleware/logger.js";
 import AppError from "../../middleware/error.middleware.js";
 import { provider_token_service } from "../tokens/provider-token.service.js";
 
-// Always UPI for this app, same kind of product constant as gateway: "ondc" elsewhere - never
-// client input. provider_name is fixed to ONDC to match the gateway the orders are created on.
-const PAYMENT_METHOD = "UPI";
+// Use UPI for amounts up to ₹5,00,000, and NETBANKING when total amount exceeds ₹5,00,000.
+// provider_name is fixed to ONDC to match the gateway the orders are created on.
+const UPI_MAX_AMOUNT = 500_000;
 const PROVIDER_NAME = "ONDC";
 
 type CreatePaymentInput = {
@@ -14,6 +14,8 @@ type CreatePaymentInput = {
     amc_order_ids: number[];
     /** UserBankDetails.fp_bank_account_old_id - TPV is done against this account. */
     bank_account_id: number;
+    /** Total payment amount in INR; amounts > ₹5,00,000 route to NETBANKING instead of UPI. */
+    amount?: number;
     payment_postback_url?: string;
 };
 
@@ -40,10 +42,11 @@ class FintechPrimitivePaymentServiceClass {
 
     /** POST /api/pg/payments/netbanking - creates the payment an order is confirmed against. */
     create_payment = async (input: CreatePaymentInput) => {
+        const method = input.amount !== undefined && input.amount > UPI_MAX_AMOUNT ? "NETBANKING" : "UPI";
         const payload = {
             amc_order_ids: input.amc_order_ids,
             bank_account_id: input.bank_account_id,
-            method: PAYMENT_METHOD,
+            method,
             provider_name: PROVIDER_NAME,
             ...(input.payment_postback_url ? { payment_postback_url: input.payment_postback_url } : {}),
         };
