@@ -15,6 +15,7 @@ import { notification_type } from "../lib/types.js";
 import { fintech_primitive_mf_purchase_service } from "../services/fintech-primitive/mf_purchase.service.js";
 import { fintech_primitive_payment_service } from "../services/fintech-primitive/payment.service.js";
 import { user_bank_details_service } from "../services/user-bank-details.service.js";
+import { SIF_ISINS } from "../lib/constants/sif.js";
 
 class MfPurchasePlanControllerClass {
 
@@ -112,7 +113,8 @@ class MfPurchasePlanControllerClass {
                 "PURCHASE",
                 true,
                 state,
-                true
+                true,
+                SIF_ISINS
             );
 
             res.status(200).json({

@@ -1,4 +1,5 @@
 import { UserFireReportData, UserWithAllData, pagination } from "../lib/types.js";
+import { MfTransactionState } from "../prisma/generated/prisma/enums.js";
 import {
     FdTransactionOrderByWithRelationInput,
     FdTransactionWhereInput,
@@ -486,6 +487,238 @@ class UserServiceClass {
             },
         };
     };
+
+    /** Fetches positive-unit MF holdings with product metadata needed for portfolio cards and metrics. */
+    get_user_holdings_for_portfolio = async (
+        user_id: string,
+        isin_filter?: { in?: string[]; notIn?: string[] }
+    ) => {
+        return await db.mfHolding.findMany({
+            where: {
+                user_id,
+                units: { gt: 0 },
+                ...(isin_filter ? { isin: isin_filter } : {}),
+            },
+            include: {
+                mf_product: {
+                    select: {
+                        id: true,
+                        name: true,
+                        img_url: true,
+                        metrics: {
+                            select: {
+                                nav_change_pct: true,
+                            },
+                        },
+                        scheme_plan: {
+                            select: {
+                                sub_category: true,
+                                fund_category: true,
+                            },
+                        },
+                    },
+                },
+            },
+            orderBy: { current_value: "desc" },
+        });
+    };
+
+    /** Computes MF summary totals, 1-day return, and value-weighted XIRR across holdings. */
+    calculate_mf_summary = (holdings: any[]) => {
+        let total_mf_1d_return = 0;
+        let total_weighted_xirr = 0;
+        let total_xirr_weight = 0;
+
+        for (const h of holdings) {
+            const current = Number(h.current_value);
+            const nav_change_pct = h.mf_product?.metrics?.nav_change_pct != null
+                ? Number(h.mf_product.metrics.nav_change_pct)
+                : 0;
+
+            if (nav_change_pct !== 0 && current > 0) {
+                total_mf_1d_return += (current * nav_change_pct) / 100;
+            }
+
+            if (h.xirr != null && current > 0) {
+                total_weighted_xirr += current * Number(h.xirr);
+                total_xirr_weight += current;
+            }
+        }
+
+        const total_mf_current_value = Number(holdings.reduce((sum, h) => sum + Number(h.current_value), 0).toFixed(2));
+        const total_mf_invested_amount = Number(holdings.reduce((sum, h) => sum + Number(h.invested_amount), 0).toFixed(2));
+        const total_mf_returns = Number((total_mf_current_value - total_mf_invested_amount).toFixed(2));
+        const total_mf_return_percent = total_mf_invested_amount > 0
+            ? Number(((total_mf_returns / total_mf_invested_amount) * 100).toFixed(2))
+            : 0;
+
+        const prev_day_val = total_mf_current_value - total_mf_1d_return;
+        const total_mf_1d_return_percent = prev_day_val > 0
+            ? Number(((total_mf_1d_return / prev_day_val) * 100).toFixed(2))
+            : 0;
+
+        const total_mf_xirr = total_xirr_weight > 0
+            ? Number((total_weighted_xirr / total_xirr_weight).toFixed(2))
+            : null;
+
+        return {
+            current_value: total_mf_current_value,
+            invested_amount: total_mf_invested_amount,
+            total_returns: total_mf_returns,
+            return_percent: total_mf_return_percent,
+            one_day_return: Number(total_mf_1d_return.toFixed(2)),
+            one_day_return_percent: total_mf_1d_return_percent,
+            xirr: total_mf_xirr,
+        };
+    };
+
+    /** Groups holdings by ISIN into fund cards, annotates active SIP status, and computes MF summary. */
+    build_mf_portfolio = async (user_id: string, holdings: any[]) => {
+        const ACTIVE_SIP_STATES: MfTransactionState[] = [
+            MfTransactionState.ACTIVE,
+            MfTransactionState.CONFIRMED,
+            MfTransactionState.SUBMITTED,
+        ];
+
+        const isins = holdings.map((h) => h.isin);
+        const purchase_plans = isins.length > 0
+            ? await db.mfTransactionPlan.findMany({
+                where: {
+                    user_id,
+                    plan_type: "PURCHASE",
+                    scheme: { in: isins },
+                    state: { in: ACTIVE_SIP_STATES },
+                },
+                orderBy: { createdAt: "desc" },
+            })
+            : [];
+
+        const plans_by_isin = new Map<string, typeof purchase_plans>();
+        for (const plan of purchase_plans) {
+            const list = plans_by_isin.get(plan.scheme) || [];
+            list.push(plan);
+            plans_by_isin.set(plan.scheme, list);
+        }
+
+        // One card per fund, not per folio - a fund held across two folios is combined.
+        const by_fund = new Map<string, any>();
+        for (const h of holdings) {
+            const invested = Number(h.invested_amount);
+            const current = Number(h.current_value);
+            const holding_units = Number(h.units);
+            const holding_redeemable = Number(h.redeemable_units ?? h.units);
+            const existing = by_fund.get(h.isin);
+
+            const folio_item = {
+                holding_id: h.id,
+                folio_number: h.folio_number,
+                units: Number(holding_units.toFixed(4)),
+                redeemable_units: Number(holding_redeemable.toFixed(4)),
+                amount: Number(invested.toFixed(2)),
+                current_value: Number(current.toFixed(2)),
+            };
+
+            if (!existing) {
+                by_fund.set(h.isin, {
+                    id: h.id,
+                    isin: h.isin,
+                    title: h.mf_product?.name ?? h.fund_name ?? "Mutual Fund",
+                    img_url: h.mf_product?.img_url ?? "",
+                    amount: invested,
+                    category: h.mf_product?.scheme_plan?.fund_category ?? "Other",
+                    sub_category: h.mf_product?.scheme_plan?.sub_category ?? "Other",
+                    nav_as_on: h.nav_as_on,
+                    curr_nav: h.nav,
+                    avg_nav: h.avg_nav,
+                    xirr: h.xirr ? Number(h.xirr) : null,
+                    return_percentage: h.absolute_return,
+                    current_value: current,
+                    bal_units: holding_units,
+                    redeemable_units: holding_redeemable,
+                    folios: [folio_item],
+                });
+            } else {
+                existing.amount += invested;
+                existing.current_value += current;
+                existing.bal_units += holding_units;
+                existing.redeemable_units += holding_redeemable;
+                existing.folios.push(folio_item);
+            }
+        }
+
+        const mutual_funds = Array.from(by_fund.values()).map((f: any) => {
+            const fund_plans = plans_by_isin.get(f.isin) || [];
+            const active_sip = fund_plans.find(
+                (p) => p.systematic === true && ACTIVE_SIP_STATES.includes(p.state)
+            );
+
+            return {
+                id: f.id,
+                title: f.title,
+                is_sip: Boolean(active_sip),
+                category: f.category,
+                sub_category: f.sub_category,
+                nav_as_on: f.nav_as_on,
+                xirr: f.xirr,
+                curr_nav: f.curr_nav,
+                avg_nav: f.avg_nav,
+                return_percentage: f.return_percentage,
+                amount: Number(f.amount.toFixed(2)),
+                current_value: Number(f.current_value.toFixed(2)),
+                return: Number((f.current_value - f.amount).toFixed(2)),
+                folio: f.folios[0]?.folio_number,
+                folios: f.folios,
+                bal_units: Number(f.bal_units.toFixed(4)),
+                redeemable_units: Number(f.redeemable_units.toFixed(4)),
+                img_url: f.img_url,
+            };
+        });
+
+        const mf_summary = this.calculate_mf_summary(holdings);
+        const investment_data = {
+            ...mf_summary,
+            items_count: mutual_funds.length,
+        };
+
+        return { mf_summary, mutual_funds, investment_data };
+    };
+
+    /** Maps raw FD transactions into the portfolio response item shape. */
+    map_fd_investment_items = (fd_transactions: any[] = []) => {
+        return fd_transactions.map((fd: any) => ({
+            id: fd.id,
+            title: fd.product?.issuer?.display_name || "Fixed Deposit",
+            category: "Fixed Deposit",
+            amount: Number(fd.amount),
+            start_date: fd.fd_issued_at,
+            maturity_date: fd.maturity_date
+                ? new Date(fd.maturity_date).toLocaleDateString("en-GB", {
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric"
+                })
+                : null,
+            return: Number(fd.maturity_amount) > 0 ? Number(fd.maturity_amount) - Number(fd.amount) : 0,
+            roi: Number(fd.roi_at_booking) || 0,
+            tenure_days: fd.tenure_at_booking || 0,
+            status: fd.status,
+            maturity_amount: Number(fd.maturity_amount) || 0,
+            is_vkyc_pending: fd.is_vkyc_pending,
+            vkyc_failure_reason: fd.vkyc_failure_reason,
+            issuer_logo: fd.product?.issuer?.logo_url
+        }));
+    };
+
+    /** Builds the cached summary shape consumed by GET /user, net worth snapshots, and FIRE reports. */
+    build_portfolio_summary_payload = (portfolio_aggregates: any) => ({
+        portfolio_value: portfolio_aggregates.total_investments.current_value,
+        mutual_funds: portfolio_aggregates.total_investments.allocation.mutual_funds.value,
+        fixed_deposits: portfolio_aggregates.total_investments.allocation.fixed_deposits.value,
+        total_returns: portfolio_aggregates.total_investments.total_returns,
+        return_percent: portfolio_aggregates.total_investments.return_percent,
+        total_invested: portfolio_aggregates.invested_amount_breakdown.invested_amount,
+        portfolio_aggregates,
+    });
 
     /**
      * Gets user portfolio summary (MF + FD aggregates).
