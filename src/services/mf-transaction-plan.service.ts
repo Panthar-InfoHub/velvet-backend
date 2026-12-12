@@ -41,7 +41,8 @@ class MfTransactionPlanServiceClass {
         plan_type?: MfPlanType,
         systematic?: boolean,
         state?: MfTransactionState,
-        include_product: boolean = true
+        include_product: boolean = true,
+        exclude_schemes?: string[]
     ) => {
         return await db.mfTransactionPlan.findMany({
             where: {
@@ -49,6 +50,7 @@ class MfTransactionPlanServiceClass {
                 ...(plan_type ? { plan_type } : {}),
                 ...(systematic === undefined ? {} : { systematic }),
                 ...(state ? { state } : {}),
+                ...(exclude_schemes && exclude_schemes.length > 0 ? { scheme: { notIn: exclude_schemes } } : {}),
             },
             include: include_product ? {
                 mf_product: {

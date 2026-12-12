@@ -6,7 +6,7 @@ import { provider_token_service } from "../tokens/provider-token.service.js";
 
 // Use UPI for amounts up to ₹5,00,000, and NETBANKING when total amount exceeds ₹5,00,000.
 // provider_name is fixed to ONDC to match the gateway the orders are created on.
-const UPI_MAX_AMOUNT = 500_000;
+const UPI_MAX_AMOUNT = 500000;
 const PROVIDER_NAME = "ONDC";
 
 type CreatePaymentInput = {
